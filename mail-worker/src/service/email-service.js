@@ -10,6 +10,7 @@ import BizError from '../error/biz-error';
 import emailUtils from '../utils/email-utils';
 import fileUtils from '../utils/file-utils';
 import { Resend } from 'resend';
+import { resolveResendRoute } from '../lib/resend-route.js';
 import attService from './att-service';
 import { imageTags, renderTags } from '../utils/html-tags';
 import userService from './user-service';
@@ -523,17 +524,18 @@ const emailService = {
 		}
 
 		const domain = emailUtils.getDomain(accountRow.email);
-		const resendToken = resendTokens[domain];
 		const useCloudflareEmail = !!c.env.email;
-
-		//如果接收方存在站外邮箱，又没有发信服务
-		if (!useCloudflareEmail && !resendToken && !allInternal) {
-			throw new BizError(t('noSendProvider'));
-		}
 
 		//没有发件人名字自动截取
 		if (!name) {
 			name = emailUtils.getName(accountRow.email);
+		}
+
+		// 仅外部 Resend 投递使用代发地址，站内路由和已发送记录保留原账号。
+		let resendRoute;
+		if (!allInternal && !useCloudflareEmail) {
+			resendRoute = resolveResendRoute(c.env, accountRow.email, name, resendTokens[domain]);
+			if (!resendRoute?.token) throw new BizError(t('noSendProvider'));
 		}
 
 		let emailRow = {
@@ -554,6 +556,7 @@ const emailService = {
 		const sendParams = {
 			name,
 			accountEmail: accountRow.email,
+			resendSender: resendRoute?.sender,
 			receiveEmail,
 			ccEmail,
 			bccEmail,
@@ -582,7 +585,7 @@ const emailService = {
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
 		const recipientNames = await this.latestSenderNames(c, [...receiveEmail, ...ccEmail, ...bccEmail]);
 		const context = {
-			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
+			separate, allInternal, useCloudflareEmail, resendToken: resendRoute?.token, sendParams,
 			saveParams: {
 				accountId, userId, name, subject, text, html,
 				sendEmail: accountRow.email,
@@ -781,7 +784,7 @@ const emailService = {
 	async sendBatchByResend(resendToken, params) {
 		const resend = new Resend(resendToken);
 		const sendForm = {
-			from: `${params.name} <${params.accountEmail}>`,
+			...params.resendSender,
 			subject: params.subject,
 			text: params.text,
 			html: params.html
@@ -848,7 +851,7 @@ const emailService = {
 		const resend = new Resend(resendToken);
 
 		const sendForm = {
-			from: `${params.name} <${params.accountEmail}>`,
+			...params.resendSender,
 			to: [...params.receiveEmail],
 			subject: params.subject,
 			text: params.text,
